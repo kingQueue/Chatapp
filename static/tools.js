@@ -4,10 +4,11 @@ globalThis.ToolUI=(()=>{
   const action=fn=>(...args)=>{try{return Promise.resolve(fn(...args)).catch(e=>toast(e.message));}catch(e){toast(e.message);}};
   let registry=[],canManage=false,permissions=[],currentTool=null,requestIndex=0;
   async function refresh(){const result=await api('/api/tools');registry=result.tools;canManage=result.can_manage;return result;}
+  function builtIn(adapter){return adapter.startsWith('files_')||adapter==='design_skills';}
   function locationType(){return el('tool-adapter').value==='partmap'?'directory':'executable';}
   async function pick(target,mode='directory'){const button=document.activeElement;button.disabled=true;try{const result=await api('/api/pick-location',{mode});if(result.path)el(target).value=result.path;}finally{button.disabled=false;}}
   function permissionChoices(){
-    el('character-tool-permissions').innerHTML=registry.map(tool=>`<label class="check-label"><input type="checkbox" data-character-tool="${tool.id}" ${permissions.includes(tool.id)?'checked':''} ${canManage?'':'disabled'}><span>${escape(tool.name)}${tool.enabled?'':' · disabled globally'}${!tool.location&&!tool.adapter.startsWith('files_')?' · location needed':''}</span></label>`).join('');
+    el('character-tool-permissions').innerHTML=registry.map(tool=>`<label class="check-label"><input type="checkbox" data-character-tool="${tool.id}" ${permissions.includes(tool.id)?'checked':''} ${canManage?'':'disabled'}><span>${escape(tool.name)}${tool.enabled?'':' · disabled globally'}${!tool.location&&!builtIn(tool.adapter)?' · location needed':''}</span></label>`).join('');
     document.querySelectorAll('[data-character-tool]').forEach(input=>input.onchange=()=>{permissions=[...document.querySelectorAll('[data-character-tool]:checked')].map(i=>i.dataset.characterTool);});
     el('character-tools-help').textContent=canManage?'Only checked tools are available to this character, and only when the chat has an assigned project directory.':'Tool permissions can be changed on the PC only.';
   }
@@ -17,12 +18,12 @@ globalThis.ToolUI=(()=>{
     try{await refresh();if(index===requestIndex)permissionChoices();}catch(e){el('character-tool-permissions').textContent=e.message;}
   }
   function registryList(){
-    el('tool-registry-list').innerHTML=registry.map(tool=>`<button type="button" class="registered-tool" data-edit-tool="${tool.id}"><strong>${escape(tool.name)}</strong><small>${escape(tool.adapter)} · ${tool.enabled?'enabled':'disabled'}${tool.location?' · '+escape(tool.location):tool.adapter.startsWith('files_')?' · built in':' · choose application location'}</small></button>`).join('');
+    el('tool-registry-list').innerHTML=registry.map(tool=>`<button type="button" class="registered-tool" data-edit-tool="${tool.id}"><strong>${escape(tool.name)}</strong><small>${escape(tool.adapter)} · ${tool.enabled?'enabled':'disabled'}${tool.location?' · '+escape(tool.location):builtIn(tool.adapter)?' · built in':' · choose application location'}</small></button>`).join('');
     document.querySelectorAll('[data-edit-tool]').forEach(button=>button.onclick=()=>editTool(registry.find(t=>t.id===button.dataset.editTool)));
   }
   function editTool(tool=null){
     currentTool=tool;el('tool-form').reset();el('tool-name').value=tool?.name||'';el('tool-adapter').value=tool?.adapter||'files_read';el('tool-location').value=tool?.location||'';el('tool-enabled').checked=tool?!!tool.enabled:true;
-    el('tool-location-label').hidden=el('tool-adapter').value.startsWith('files_');el('tool-form-title').textContent=tool?'Edit tool':'Add tool';
+    el('tool-location-label').hidden=builtIn(el('tool-adapter').value);el('tool-form-title').textContent=tool?'Edit tool':'Add tool';
   }
   async function openRegistry(){
     const result=await refresh();el('tool-dialog').showModal();registryList();editTool();
@@ -53,7 +54,7 @@ globalThis.ToolUI=(()=>{
   }
   async function openParts(){await refresh();const tool=registry.find(t=>t.adapter==='partmap'&&t.enabled&&t.location);if(!tool)throw new Error('Configure the Partmap source folder in Settings → Tools first.');const path=el('partmap-project-file').value.trim()||'parts.json';location.assign(`/partmap/${tool.id}/index.html?chat=${activeChat.id}&path=${encodeURIComponent(path)}`);}
   el('manage-tools').onclick=action(openRegistry);el('add-registered-tool').onclick=()=>editTool();
-  el('tool-adapter').onchange=()=>{el('tool-location-label').hidden=el('tool-adapter').value.startsWith('files_');};
+  el('tool-adapter').onchange=()=>{el('tool-location-label').hidden=builtIn(el('tool-adapter').value);};
   el('browse-tool-location').onclick=action(()=>pick('tool-location',locationType()));
   el('detect-tool-location').onclick=action(async()=>{const result=await api('/api/tools',{action:'discover'});const location=result.locations[el('tool-adapter').value];if(location)el('tool-location').value=location;else toast('Choose this application’s installed location manually.');});
   el('tool-form').onsubmit=action(async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{await api('/api/tools',{id:currentTool?.id,name:el('tool-name').value,adapter:el('tool-adapter').value,location:el('tool-location').value,enabled:el('tool-enabled').checked});await refresh();registryList();toast('Tool registration saved. Grant it to characters in Edit character.');}finally{button.disabled=false;}});

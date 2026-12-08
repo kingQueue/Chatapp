@@ -2,6 +2,8 @@
 
 A small, private character chat app that runs on your PC. No npm install, Python packages, accounts, or API keys are needed.
 
+**Juniper, the web designer agent**, builds and checks websites from short prompts and can publish them to GitHub Pages with the GitHub CLI. See [Web designer agent](WEB-DESIGNER.md) to set her up with `qwen4:latest`.
+
 The optional **Tickets** tab adds local agent dispatch, review, training and FreeCAD work to Character Room on the same port. Follow the [Tickets setup](TICKETS.md) for its Python environment and token, and see [FreeCAD Designer](FREECAD.md) to configure the CAD character.
 
 ## Open the app
