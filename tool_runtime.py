@@ -12,6 +12,8 @@ import sys
 import threading
 import uuid
 
+import web_tools
+
 ADAPTERS = {
     'files_read': ('Read project files', [('list_files', 'List files in the assigned project directory.', {'path': 'string'}),
                                          ('read_text', 'Read UTF-8 text in pages and its full-file SHA-256 before editing. start_line is 1-based, line_count up to 300; read remaining pages before replacing a file.', {'path': 'string','start_line':'integer','line_count':'integer'})]),
@@ -23,6 +25,7 @@ ADAPTERS = {
                                           ('custom_app_run', 'Run the Partmap CLI. Commands: validate, analyze, export. args is an array of separate option strings. Examples: ["--path","parts.json"]; export: ["--path","parts.json","--format","csv","--output","exports/parts.csv"]. Paths stay inside the project. Existing exports require --expected-sha256. No shell or other programs.', {'command':'string','args':'array'})]),
     'freecad': ('FreeCAD modeling', [('cad_create', 'Create parametric FreeCAD, STEP and STL models from a declarative shape list. Shapes: box(length,width,height), cylinder(radius,height), sphere(radius), cone(radius,radius2,height). Optional x,y,z,rx,ry,rz; operation add or cut. Units mm/degrees. First shape must add. Output is a new relative stem, e.g. models/bracket. Never pass Python code.', {'output': 'string', 'shapes': 'array'})]),
 }
+ADAPTERS.update(web_tools.ADAPTERS)
 BLOCKED = {'.git', '.hg', '.svn', '.vscode', '.idea', '.ssh', '.aws', '.codex', '.agents', '__pycache__', '.character-room'}
 PROJECT_LOCKS = {}
 GUARD = threading.Lock()
@@ -362,7 +365,7 @@ def discover():
     local = Path(os.environ.get('LOCALAPPDATA',''))
     vscode = local/'Programs/Microsoft VS Code/Code.exe'
     freecad = next((p/'bin/freecadcmd.exe' for p in sorted(Path(os.environ.get('PROGRAMFILES','C:/Program Files')).glob('FreeCAD*'), reverse=True) if (p/'bin/freecadcmd.exe').exists()), None)
-    return {'vscode':str(vscode) if vscode.exists() else '', 'git':shutil.which('git') or '', 'freecad':str(freecad) if freecad else ''}
+    return {'vscode':str(vscode) if vscode.exists() else '', 'git':shutil.which('git') or '', 'freecad':str(freecad) if freecad else '', **web_tools.discover()}
 
 class ToolService:
     def __init__(self, db, app_root, private):
@@ -396,6 +399,7 @@ class ToolService:
                     root=Path(row['project_dir']).resolve()
                     if directory.is_relative_to(root) or root.is_relative_to(directory):
                         raise ValueError('Keep the Partmap application source separate from bot project directories.')
+        if adapter in web_tools.ADAPTERS: location=web_tools.validate_location(adapter,location)
         if adapter in ('files_read','files_write'): location=''
         record_id=data.get('id') or uuid.uuid4().hex[:12]
         if not isinstance(record_id,str) or not re.fullmatch(r'[a-zA-Z0-9_]{1,40}',record_id):
@@ -430,7 +434,7 @@ class ToolService:
     def available(self, character_id, chat):
         if not chat.get('project_dir'): return []
         with self.db() as con:
-            return [dict(r) for r in con.execute('SELECT t.* FROM registered_tools t JOIN character_tools p ON p.tool_id=t.id WHERE p.character_id=? AND t.enabled=1',(character_id,)) if r['adapter'] in ('files_read','files_write') or r['location']]
+            return [dict(r) for r in con.execute('SELECT t.* FROM registered_tools t JOIN character_tools p ON p.tool_id=t.id WHERE p.character_id=? AND t.enabled=1',(character_id,)) if r['adapter'] in ('files_read','files_write',*web_tools.BUILT_IN) or r['location']]
 
     def schemas(self, character_id, chat):
         result=[]
@@ -441,6 +445,10 @@ class ToolService:
                     if key in properties: properties[key]['items']={'type':'string'}
                 if 'shapes' in properties: properties['shapes']['items']={'type':'object'}
                 if operation=='custom_app_run':properties['command']['enum']=['validate','analyze','export']
+                if operation in web_tools.REQUIRED:
+                    web_tools.extend_properties(operation,properties)
+                    result.append({'type':'function','function':{'name':tool['id']+'__'+operation,'description':description,'parameters':{'type':'object','properties':properties,'required':web_tools.REQUIRED[operation],'additionalProperties':False}}})
+                    continue
                 required={'list_files':[], 'read_text':['path'], 'write_text':['path','content'], 'open_editor':['path'], 'git':['action'], 'parts_read':['path'], 'parts_write':['path','project'], 'custom_app_run':['command'], 'cad_create':['output','shapes']}[operation]
                 result.append({'type':'function','function':{'name':tool['id']+'__'+operation,'description':description,'parameters':{'type':'object','properties':properties,'required':required,'additionalProperties':False}}})
         return result
@@ -470,4 +478,16 @@ class ToolService:
                 return partmap_cli(root,'write',{'path':args.get('path'),'project':args.get('project'),'expected_sha256':args.get('expected_sha256','')})
             if operation=='custom_app_run':return partmap_cli(root,args.get('command'),argv=args.get('args',[]))
             if operation=='cad_create':return cad_create(root,tool['location'],args,self.private)
+            if tool['adapter'] in web_tools.ADAPTERS:
+                return web_tools.dispatch(tool,operation,root,args,self.private,self.git_location())
         raise ValueError('Unknown tool operation.')
+
+    def git_location(self):
+        with self.db() as con:
+            row=con.execute("SELECT location FROM registered_tools WHERE adapter='git' AND enabled=1 AND location!='' ORDER BY id='git' DESC LIMIT 1").fetchone()
+        return row['location'] if row else ''
+
+    def limits(self, character_id, chat):
+        """Tool and token budget for this character's turn; web design tools get room for whole pages."""
+        adapters=[tool['adapter'] for tool in self.available(character_id,chat)]
+        return web_tools.budget(adapters) or {'cycles':6,'calls':12,'num_predict':None,'num_ctx':None}
